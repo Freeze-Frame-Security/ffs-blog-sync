@@ -1,0 +1,38 @@
+name: CI
+
+# Offline tests for the sync script. No secrets are used or needed: the tests stub fetch and
+# write to a temp dir, so this is safe to run on pull requests from forks.
+# (Deliberately `pull_request`, never `pull_request_target`.)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --check scripts/sync-ghl-blog.mjs
+      - run: npm test

@@ -1,0 +1,85 @@
+name: Sync GHL blog -> freezeframesolutions-site
+
+# Pulls the GoHighLevel Freeze Frame Solutions blog and commits the generated Markdown and images
+# into the PRIVATE freezeframesolutions-site repo. That push triggers the site's Cloudflare
+# Workers Builds deploy.
+#
+# This repo is public so these Actions minutes are free. Nothing sensitive lives here. It needs:
+#   secrets.GHL_PIT          FFS location Private Integration Token, scope blogs/posts.readonly only
+#   secrets.SITE_DEPLOY_KEY  SSH deploy key (private half), write access to freezeframesolutions-site ONLY
+#   vars.GHL_BLOG_ID         the GHL blog id
+#   vars.SYNC_ENABLED        "true" to run; anything else skips the job (the off switch)
+
+on:
+  schedule:
+    - cron: '23 * * * *'   # hourly at :23
+  workflow_dispatch: {}      # "Run workflow" = publish now
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-ghl-blog
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: vars.SYNC_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    # A normal run takes well under a minute. The cap stops a hung fetch from holding the runner.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout this (automation) repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # Before the deploy key is on disk, and with install scripts off.
+      - run: npm ci --ignore-scripts
+
+      - name: Checkout the private site repo
+        uses: actions/checkout@v4
+        with:
+          repository: Freeze-Frame-Security/freezeframesolutions-site
+          ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
+          path: site
+          ref: main
+
+      - name: Sync GHL -> site
+        env:
+          GHL_PIT: ${{ secrets.GHL_PIT }}
+          GHL_BLOG_ID: ${{ vars.GHL_BLOG_ID }}
+          GHL_LOCATION_ID: ${{ vars.GHL_LOCATION_ID }}
+          SITE_DIR: ${{ github.workspace }}/site
+        run: npm run sync
+
+      - name: Commit and push to the site repo if anything changed
+        working-directory: site
+        run: |
+          # Only paths that exist: "git add" fails on a pathspec that matches nothing (no images yet).
+          paths=()
+          for p in src/content/blog public/blog/media; do [[ -e "$p" ]] || git ls-files --error-unmatch "$p" >/dev/null 2>&1 && paths+=("$p"); done
+          if [[ -z "$(git status --porcelain -- "${paths[@]}")" ]]; then
+            echo "No blog changes."
+            exit 0
+          fi
+          git config user.name  "ffs-blog-sync[bot]"
+          git config user.email "ffs-blog-sync@users.noreply.github.com"
+          git add -A -- "${paths[@]}"
+          git commit -q -m "chore(blog): sync from GHL"
+          git show --stat --format='%h %s' HEAD
+          # Someone may have pushed to main meanwhile: rebase onto it and retry. The sync only
+          # touches its own files, so a conflict means a person edited a synced post; stop then,
+          # and the next run starts again from the new main.
+          for attempt in 1 2 3; do
+            if git push -q origin HEAD:main; then echo "Pushed blog updates."; exit 0; fi
+            sleep $((attempt * 10))
+            git pull -q --rebase origin main || { git rebase --abort; echo "::error::Rebase conflict, see log."; exit 1; }
+          done
+          echo "::error::Push failed three times."
+          exit 1
