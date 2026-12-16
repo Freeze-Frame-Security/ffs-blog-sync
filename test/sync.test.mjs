@@ -306,6 +306,9 @@ test('image redirects are followed only to public https hosts; IP and local host
     ['ipv6', 'https://[::1]/x.png', {}],
     ['local-name', 'https://nas.local/x.png', {}],
     ['single-label', 'https://metadata/x.png', {}],
+    ['local-dot', 'https://nas.local./x.png', {}],
+    ['single-dot', 'https://metadata./x.png', {}],
+    ['localhost-dot', 'https://localhost./x.png', {}],
     ['loop', 'https://cdn.example/a1.png', { 'https://cdn.example/a1.png': { redirect: 'https://cdn.example/a1.png' } }],
   ]) {
     const p = post(name, { rawHTML: `<p>${words(5)}</p><img src="${src}" alt="a">` });
@@ -313,7 +316,7 @@ test('image redirects are followed only to public https hosts; IP and local host
     assert.equal(r.code, 0, `${name}: ${r.stdout}${r.stderr}`);
     assert.ok(!r.posts[`${name}.md`], name);
     assert.match(r.stdout, new RegExp(`${name}: not synced this run`), name);
-    assert.ok(!r.calls.some((c) => /169\.254|10\.0\.0\.5|127\.0\.0\.1|\[::1\]|nas\.local|\/\/metadata/.test(c.url)), `${name}: fetched a refused host`);
+    assert.ok(!r.calls.some((c) => /169\.254|10\.0\.0\.5|127\.0\.0\.1|\[::1\]|nas\.local|\/\/metadata|\/\/localhost/.test(c.url)), `${name}: fetched a refused host`);
   }
 });
 

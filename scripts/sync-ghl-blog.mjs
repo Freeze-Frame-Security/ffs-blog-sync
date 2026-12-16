@@ -253,7 +253,8 @@ const exists = (p) => stat(p).then(() => true, () => false);
 function checkImageUrl(u) {
   let x;
   try { x = new URL(u); } catch { throw new Error('image URL does not parse'); }
-  const host = x.hostname.toLowerCase();
+  // A trailing dot ("nas.local.") is the same host; drop it so the name checks below see it.
+  const host = x.hostname.toLowerCase().replace(/\.+$/, '');
   if (x.protocol !== 'https:') throw new Error(`image URL is not https: ${redact(u)}`);
   if (x.username || x.password) throw new Error(`image URL carries credentials: ${redact(u)}`);
   if (!host.includes('.') || host.startsWith('[') || /^[\d.]+$/.test(host)
