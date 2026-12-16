@@ -7,7 +7,8 @@
 //       "listStatus": 200,
 //       "listBody": null,      // a raw body to answer the listing with instead
 //       "posts":  { "<id>": { "status"?: 200, "blogPost": {...} } },   // GET /blogs/posts/post/<id>
-//       "images": { "<url>": { "status"?: 200, "kind": "png|jpg|webp|gif|svg|text|big", "seed"?: "x" } }
+//       "images": { "<url>": { "status"?: 200, "kind": "png|jpg|webp|gif|svg|text|big", "seed"?: "x",
+//                               "redirect"?: "<url>" } }   // redirect: answer 302 to that URL
 //     }
 //   STUB_LOG     path; every call is appended as one JSON line { url, headers }.
 //
@@ -55,6 +56,7 @@ globalThis.fetch = async (input, init = {}) => {
 
   const img = (cfg.images || {})[url.toString()];
   if (img) {
+    if (img.redirect) return respond(img.status || 302, null, { location: img.redirect });
     if (img.status && img.status !== 200) return respond(img.status, 'no');
     return respond(200, imageBody(img));
   }

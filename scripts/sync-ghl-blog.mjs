@@ -52,6 +52,12 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_LIST_PAGES = 200;
 // /blog/media/ holds the synced images, so no post may take that slug.
 const RESERVED_SLUGS = new Set(['media']);
+// Files the sync names itself (sha256 prefix): the only ones the media prune may delete.
+const SYNC_MEDIA_FILE = /^[a-f0-9]{20}\.(?:jpg|png|gif|webp|avif)$/;
+const MAX_REDIRECTS = 5;
+// A listing that is short but looks fine would read as "these posts were unpublished". Deleting
+// more than this many posts in one run fails instead; raise it for one run with PRUNE_MAX.
+const PRUNE_MAX = Number.parseInt(process.env.PRUNE_MAX || '3', 10);
 
 const DRY_RUN = process.argv.includes('--dry-run');
 const FULL = process.argv.includes('--full');
@@ -64,6 +70,17 @@ if (!PIT || !BLOG_ID) {
 // ---------------------------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------------------------
+
+/** Text from GHL on one log line: no CR/LF (a new line could start a forged ::command::). */
+const oneLine = (v) => String(v).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+
+/** An image URL for the public log: origin and path only (a query may carry a signature). */
+function redact(u) {
+  try {
+    const x = new URL(u);
+    return `${x.origin}${x.pathname}`.slice(0, 120) + (x.search ? '?...' : '');
+  } catch { return '(invalid URL)'; }
+}
 
 async function get(url, headers = {}, timeoutMs = 20_000) {
   // Node's fetch has no default timeout; without one a stalled upstream holds the Action open.
@@ -169,7 +186,7 @@ function sanitize(html, issues) {
         const alt = child.getAttribute('alt') || '';
         for (const a of Object.keys(child.attributes)) child.removeAttribute(a);
         if (!/^https:\/\//i.test(src) || !isSafeUrl(src)) {
-          issues.push(`dropped an image that is not an https URL: ${src.slice(0, 80)}`);
+          issues.push(`dropped an image that is not an https URL: ${redact(src)}`);
           child.remove();
           continue;
         }
@@ -227,15 +244,54 @@ async function readCapped(res, max) {
 
 const exists = (p) => stat(p).then(() => true, () => false);
 
+/**
+ * Image hosts must be public names over https: no IP literals, no single-label or local names,
+ * no credentials in the URL. Checked on the first URL and on every redirect, so a post cannot
+ * point the runner at an internal address. (A public name that resolves to a private address is
+ * not caught; the runner is GitHub's, throwaway, and keeps a response only if it is an image.)
+ */
+function checkImageUrl(u) {
+  let x;
+  try { x = new URL(u); } catch { throw new Error('image URL does not parse'); }
+  const host = x.hostname.toLowerCase();
+  if (x.protocol !== 'https:') throw new Error(`image URL is not https: ${redact(u)}`);
+  if (x.username || x.password) throw new Error(`image URL carries credentials: ${redact(u)}`);
+  if (!host.includes('.') || host.startsWith('[') || /^[\d.]+$/.test(host)
+    || /(^|\.)(localhost|local|internal|lan|home\.arpa|localdomain)$/.test(host)) {
+    throw new Error(`image host is not a public name: ${redact(u)}`);
+  }
+  return x.toString();
+}
+
+/** GET an image, following up to MAX_REDIRECTS redirects, each checked by checkImageUrl. */
+async function fetchImage(src) {
+  let url = checkImageUrl(src);
+  for (let hop = 0; ; hop++) {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA },
+      signal: AbortSignal.timeout(30_000),
+      redirect: 'manual',
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const to = res.headers.get('location');
+      if (!to || hop >= MAX_REDIRECTS) throw new Error(`image redirects too often or nowhere: ${redact(src)}`);
+      url = checkImageUrl(new URL(to, url).toString());
+      continue;
+    }
+    if (!res.ok) throw new Error(`image ${redact(src)} -> ${res.status}`);
+    return res;
+  }
+}
+
 /** Download one image; returns its site path. Any failure throws, and the post is skipped. */
 async function localizeImage(src, cache) {
   if (cache.has(src)) return cache.get(src);
-  const res = await get(src, {}, 30_000);
+  const res = await fetchImage(src);
   const declared = Number(res.headers.get('content-length') || 0);
-  if (declared > MAX_IMAGE_BYTES) throw new Error(`image larger than ${MAX_IMAGE_BYTES} bytes: ${src}`);
+  if (declared > MAX_IMAGE_BYTES) throw new Error(`image larger than ${MAX_IMAGE_BYTES} bytes: ${redact(src)}`);
   const buf = await readCapped(res, MAX_IMAGE_BYTES);
   const ext = sniffImage(buf);
-  if (!ext) throw new Error(`not a JPEG, PNG, GIF, WebP or AVIF image: ${src}`);
+  if (!ext) throw new Error(`not a JPEG, PNG, GIF, WebP or AVIF image: ${redact(src)}`);
   const name = `${createHash('sha256').update(buf).digest('hex').slice(0, 20)}.${ext}`;
   const file = path.join(MEDIA_DIR, name);
   if (!DRY_RUN && !(await exists(file))) {
@@ -320,8 +376,8 @@ async function readFrontmatter(file) {
 async function whyNotSyncOwned(file) {
   let fm;
   try { fm = await readFrontmatter(file); } catch (e) { return `could not read its frontmatter: ${e.message}`; }
-  if (typeof fm.source === 'string' && fm.source) return fm.source === 'ghl' ? null : `source is ${JSON.stringify(fm.source)}`;
-  return typeof fm.ghlId === 'string' && fm.ghlId ? null : 'no source and no ghlId';
+  if (fm.source !== 'ghl') return fm.source === undefined ? 'no source: "ghl"' : `source is ${JSON.stringify(fm.source)}`;
+  return typeof fm.ghlId === 'string' && fm.ghlId ? null : 'source is "ghl" but it has no ghlId';
 }
 
 /** JSON strings are valid YAML double-quoted scalars, so every value is written JSON-quoted. */
@@ -339,6 +395,7 @@ const textOf = (html) => parse((html || '').replace(/<\/(?:p|h[1-6]|li|blockquot
 function describe(post, bodyText) {
   const own = (post.description || '').replace(/\s+/g, ' ').trim();
   if (own) return own.slice(0, 300);
+  if (!bodyText) return String(post.title || '').trim();
   if (bodyText.length <= 160) return bodyText;
   const cut = bodyText.slice(0, 160);
   return `${cut.slice(0, cut.lastIndexOf(' ') > 80 ? cut.lastIndexOf(' ') : 160).replace(/[\s,.;:]+$/, '')}...`;
@@ -367,7 +424,8 @@ async function buildPost(meta, post, imageCache) {
   }
   const html = root.toString();
   const bodyText = textOf(html);
-  if (!bodyText) throw new Error('the post body is empty');
+  // A photo post with no text is fine; a body with neither text nor an image is a broken read.
+  if (!bodyText && !root.querySelector('img')) throw new Error('the post body is empty');
   const md = td.turndown(html).replace(/\n{3,}/g, '\n\n').trim();
   const problems = checkMarkdown(md);
   if (problems.length) throw new Error(problems.join('; '));
@@ -428,12 +486,12 @@ async function main() {
       if (await isUnchanged(file, meta)) { keptSlugs.add(slug); continue; }
 
       const { text, issues } = await buildPost(meta, await getPost(meta._id), imageCache);
-      for (const i of issues) console.log(`::warning::${slug}: ${i}`);
+      for (const i of issues) console.log(`::warning::${slug}: ${oneLine(i)}`);
       // GHL is the source of truth: its post replaces a site-authored file with the same slug,
       // which then belongs to the sync. Say so, since it changes who owns the file.
       if (await exists(file)) {
         const why = await whyNotSyncOwned(file);
-        if (why) console.log(`::notice::${slug}: GHL publishes this slug, so its copy replaces a file the sync did not write (${why}).`);
+        if (why) console.log(`::notice::${slug}: GHL publishes this slug, so its copy replaces a file the sync did not write (${oneLine(why)}).`);
       }
       keptSlugs.add(slug);
       const current = await readFile(file, 'utf-8').catch(() => null);
@@ -443,7 +501,7 @@ async function main() {
       written++;
     } catch (e) {
       skipped++;
-      console.log(`::warning::${label}: not synced this run, the copy on the site (if any) stays: ${e.message}`);
+      console.log(`::warning::${oneLine(label)}: not synced this run, the copy on the site (if any) stays: ${oneLine(e.message)}`);
     }
   }
 
@@ -464,6 +522,11 @@ async function main() {
   } else if (skipped) {
     console.log(`::warning::Prune skipped: ${skipped} post(s) failed this run. ${stale.length} candidate(s) stay until a clean run.`);
     pruneOk = false;
+  } else if (stale.length && !(stale.length <= PRUNE_MAX)) {
+    console.log(`::error::Refusing to prune: this run would delete ${stale.length} synced posts (limit ${PRUNE_MAX}): ${stale.join(', ')}. `
+      + 'If they really were unpublished in GHL, run the workflow once with a higher prune_max.');
+    process.exitCode = 1;
+    pruneOk = false;
   } else {
     for (const f of stale) {
       if (DRY_RUN) console.log(`  [dry-run] would remove ${f} (no longer published in GHL)`);
@@ -480,7 +543,7 @@ async function main() {
     }
     for (const name of imageCache.values()) used.add(name.slice(MEDIA_URL.length));
     for (const name of await readdir(MEDIA_DIR).catch(() => [])) {
-      if (used.has(name)) continue;
+      if (used.has(name) || !SYNC_MEDIA_FILE.test(name)) continue;
       if (DRY_RUN) console.log(`  [dry-run] would remove media ${name}`);
       else { await rm(path.join(MEDIA_DIR, name)); console.log(`  removed unused media ${name}`); }
     }
@@ -489,4 +552,4 @@ async function main() {
   console.log(`Done. ${keptSlugs.size} post(s) in sync, ${written} changed, ${skipped} skipped.`);
 }
 
-main().catch((e) => { console.error(`Sync failed: ${e.message}`); process.exit(1); });
+main().catch((e) => { console.error(`Sync failed: ${oneLine(e.message)}`); process.exit(1); });

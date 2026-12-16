@@ -26,7 +26,8 @@ It holds nothing sensitive: credentials live only in repo secrets, which forks a
   quotes, inline code and code blocks, and images. It drops anything else: colors, fonts and sizes,
   "Custom HTML/CSS/JAVASCRIPT" blocks, embedded videos and iframes, tables (their text stays).
 - Images are copied into the site (`/blog/media/`), because the site only loads images from itself.
-  JPEG, PNG, GIF, WebP and AVIF up to 10 MB; SVG is refused. The GHL cover image is not shown on the site.
+  JPEG, PNG, GIF, WebP and AVIF up to 10 MB, from public https hosts (not IP addresses or local names,
+  also after redirects); SVG is refused. The GHL cover image is not shown on the site.
 - More editors: add them as GHL users in the FFS sub-account with access to Sites/Blogs.
 - Edit synced posts in GHL, not in the site repo: a later GHL edit overwrites the file.
 
@@ -42,14 +43,16 @@ It holds nothing sensitive: credentials live only in repo secrets, which forks a
    parser Astro uses and refuses the post if it holds any raw HTML, a non-local image or an unsafe link.
    Astro renders raw HTML in Markdown as live HTML, so this check is what keeps a script out of the site.
 4. Writes `src/content/blog/<slug>.md` with `source: "ghl"` and `ghlId` in its frontmatter.
-5. Prunes: removes synced posts (`source: "ghl"`) that GHL no longer lists, and images in
-   `public/blog/media/` that no post uses. Posts written in the site repo itself are never touched. A post
+5. Prunes: removes synced posts (`source: "ghl"`) that GHL no longer lists, and the sync's own
+   hash-named images in `public/blog/media/` that no post uses. Posts written in the site repo itself are never touched. A post
    published in GHL with the same slug as a site-authored post replaces it (the run logs a notice).
 
 Safety rules: a post that fails (API error, image error, unsafe content) is skipped and its live copy
 stays; any skipped post turns the prune off for that run; a listing with no `blogs` array, an error status,
 or a listing that does not advance fails the run; zero published posts while synced posts exist refuses
-to prune and fails the run.
+to prune and fails the run; a run that would delete more than 3 synced posts refuses and fails (after
+unpublishing several posts on purpose, use **Run workflow** once with a higher `prune_max`). Text from
+GHL is kept on one line in the log, and image URLs are logged without their query string.
 
 ## Setup (one time)
 

@@ -13,7 +13,12 @@ name: Sync GHL blog -> freezeframesolutions-site
 on:
   schedule:
     - cron: '23 * * * *'   # hourly at :23
-  workflow_dispatch: {}      # "Run workflow" = publish now
+  workflow_dispatch:         # "Run workflow" = publish now
+    inputs:
+      prune_max:
+        description: 'Most synced posts this run may delete (raise only after unpublishing several posts in GHL)'
+        required: false
+        default: '3'
 
 permissions:
   contents: read
@@ -30,11 +35,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout this (automation) repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -43,7 +48,7 @@ jobs:
       - run: npm ci --ignore-scripts
 
       - name: Checkout the private site repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Freeze-Frame-Security/freezeframesolutions-site
           ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
@@ -56,6 +61,7 @@ jobs:
           GHL_BLOG_ID: ${{ vars.GHL_BLOG_ID }}
           GHL_LOCATION_ID: ${{ vars.GHL_LOCATION_ID }}
           SITE_DIR: ${{ github.workspace }}/site
+          PRUNE_MAX: ${{ inputs.prune_max || '3' }}
         run: npm run sync
 
       - name: Commit and push to the site repo if anything changed
@@ -64,7 +70,7 @@ jobs:
           # Only paths that exist: "git add" fails on a pathspec that matches nothing (no images yet).
           paths=()
           for p in src/content/blog public/blog/media; do [[ -e "$p" ]] || git ls-files --error-unmatch "$p" >/dev/null 2>&1 && paths+=("$p"); done
-          if [[ -z "$(git status --porcelain -- "${paths[@]}")" ]]; then
+          if [[ ${#paths[@]} -eq 0 || -z "$(git status --porcelain -- "${paths[@]}")" ]]; then
             echo "No blog changes."
             exit 0
           fi

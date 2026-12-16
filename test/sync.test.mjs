@@ -264,3 +264,98 @@ test('figure with figcaption becomes a Markdown image and a caption line, no raw
   assert.match(body, /!\[photo\]\(\/blog\/media\/[a-f0-9]{20}\.jpg\)\s+The caption/);
   assert.equal(nodes(body).filter((n) => n.type === 'html').length, 0);
 });
+
+test('a photo-only post syncs with the title as its description; a truly empty body is skipped', async () => {
+  const photo = post('photo', { description: '', rawHTML: `<p> </p><img src="${IMG}" alt="Rack photo">` });
+  const empty = post('blank', { rawHTML: '<p>&nbsp;</p><div style="x"></div>' });
+  const r = await runSync({ config: ghlConfig([photo, empty], { images: { [IMG]: { kind: 'png', seed: 'p' } } }) });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const { fm, body } = splitPost(r.posts['photo.md']);
+  assert.equal(fm.description, 'Title of photo');
+  assert.match(body.trim(), /^!\[Rack photo\]\(\/blog\/media\/[a-f0-9]{20}\.png\)$/);
+  assert.ok(!r.posts['blank.md']);
+  assert.match(r.stdout, /blank: not synced this run.*body is empty/);
+});
+
+test('the listing pages by 50 until a short page', async () => {
+  const many = Array.from({ length: 51 }, (_, i) => post(`p${String(i).padStart(2, '0')}`));
+  const cfg = ghlConfig(many);
+  cfg.listPages = [cfg.listPages[0].slice(0, 50), cfg.listPages[0].slice(50)];
+  const r = await runSync({ config: cfg });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(Object.keys(r.posts).length, 51);
+  const offsets = r.calls.filter((c) => c.url.includes('/blogs/posts/all')).map((c) => new URL(c.url).searchParams.get('offset'));
+  assert.deepEqual(offsets, ['0', '50']);
+});
+
+test('image redirects are followed only to public https hosts; IP and local hosts are refused', async () => {
+  const good = 'https://cdn.example/r.png';
+  const p1 = post('redirect-ok', { rawHTML: `<p>${words(5)}</p><img src="${good}" alt="a">` });
+  const r1 = await runSync({ config: ghlConfig([p1], { images: {
+    [good]: { redirect: 'https://storage.example/final.png' },
+    'https://storage.example/final.png': { kind: 'png', seed: 'r' },
+  } }) });
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  assert.equal(r1.media.length, 1);
+
+  for (const [name, src, images] of [
+    ['to-metadata', 'https://cdn.example/m.png', { 'https://cdn.example/m.png': { redirect: 'http://169.254.169.254/latest/meta-data/' } }],
+    ['to-https-ip', 'https://cdn.example/i.png', { 'https://cdn.example/i.png': { redirect: 'https://10.0.0.5/x.png' } }],
+    ['ip-literal', 'https://127.0.0.1/x.png', {}],
+    ['decimal-ip', 'https://2130706433/x.png', {}],
+    ['ipv6', 'https://[::1]/x.png', {}],
+    ['local-name', 'https://nas.local/x.png', {}],
+    ['single-label', 'https://metadata/x.png', {}],
+    ['loop', 'https://cdn.example/a1.png', { 'https://cdn.example/a1.png': { redirect: 'https://cdn.example/a1.png' } }],
+  ]) {
+    const p = post(name, { rawHTML: `<p>${words(5)}</p><img src="${src}" alt="a">` });
+    const r = await runSync({ config: ghlConfig([p], { images }) });
+    assert.equal(r.code, 0, `${name}: ${r.stdout}${r.stderr}`);
+    assert.ok(!r.posts[`${name}.md`], name);
+    assert.match(r.stdout, new RegExp(`${name}: not synced this run`), name);
+    assert.ok(!r.calls.some((c) => /169\.254|10\.0\.0\.5|127\.0\.0\.1|\[::1\]|nas\.local|\/\/metadata/.test(c.url)), `${name}: fetched a refused host`);
+  }
+});
+
+test('image query strings stay out of the logs', async () => {
+  const src = 'https://cdn.example/s.png?signature=SECRETSIG';
+  const p = post('signed', { rawHTML: `<p>${words(5)}</p><img src="${src}" alt="a">` });
+  const r = await runSync({ config: ghlConfig([p], { images: { [src]: { status: 403 } } }) });
+  assert.match(r.stdout, /signed: not synced this run.*https:\/\/cdn\.example\/s\.png\?\.\.\./);
+  assert.doesNotMatch(r.stdout + r.stderr, /SECRETSIG/);
+});
+
+test('text from GHL cannot start a new workflow command line', async () => {
+  const cfg = ghlConfig([post('fine')]);
+  cfg.listPages[0].push({ _id: 'x\n::error::forged-id', urlSlug: 'bad\n::error::forged-slug', status: 'PUBLISHED' });
+  const r = await runSync({ config: cfg });
+  assert.equal(r.code, 0, r.stdout);
+  assert.ok(!r.stdout.split('\n').some((l) => l.startsWith('::error::forged')), r.stdout);
+});
+
+test('prune leaves a file with only a ghlId (no source: "ghl") and hand-named media alone', async () => {
+  const p = post('pic', { rawHTML: `<p>${words(10)}</p><img src="${IMG}" alt="a">` });
+  const r = await runSync({
+    config: ghlConfig([p], { images: { [IMG]: { kind: 'png', seed: 'h' } } }),
+    existing: {
+      'src/content/blog/hand.md': `---\nghlId: "id-hand"\ntitle: "by hand"\n---\n\nx\n`,
+      'public/blog/media/team-photo.jpg': 'hand placed',
+    },
+  });
+  assert.equal(r.code, 0, r.stdout);
+  assert.ok(r.posts['hand.md']);
+  assert.ok(r.media.includes('team-photo.jpg'));
+});
+
+test('a run that would delete more than PRUNE_MAX synced posts fails and deletes none', async () => {
+  const synced = (s) => `---\nsource: "ghl"\nghlId: "id-${s}"\ntitle: "${s}"\n---\n\nx\n`;
+  const existing = Object.fromEntries(['a', 'b', 'c', 'd'].map((s) => [`src/content/blog/${s}.md`, synced(s)]));
+  const capped = await runSync({ config: ghlConfig([post('kept')]), existing });
+  assert.equal(capped.code, 1, capped.stdout);
+  assert.match(capped.stdout, /Refusing to prune: this run would delete 4 synced posts \(limit 3\)/);
+  assert.deepEqual(Object.keys(capped.posts), ['a.md', 'b.md', 'c.md', 'd.md', 'kept.md']);
+
+  const raised = await runSync({ config: ghlConfig([post('kept')]), existing, env: { PRUNE_MAX: '10' } });
+  assert.equal(raised.code, 0, raised.stdout);
+  assert.deepEqual(Object.keys(raised.posts), ['kept.md']);
+});
