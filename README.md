@@ -87,7 +87,7 @@ GHL_PIT=<token> GHL_BLOG_ID=<id> SITE_DIR=../freezeframesolutions-site node scri
 
 ```bash
 pnpm install --frozen-lockfile
-npm test   # offline: fetch is stubbed, no token or network needed
+pnpm test   # offline: fetch is stubbed, no token or network needed
 ```
 
 CI (`.github/workflows/ci.yml`) runs them on every pull request and push to `main`.
