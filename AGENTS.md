@@ -3,9 +3,9 @@
 Node script run hourly by GitHub Actions. It copies published posts from the FFS GoHighLevel blog into the private `freezeframesolutions-site` repo as Markdown, which then renders at freezeframesolutions.com/blog/. This repo is PUBLIC. Details: `README.md`.
 
 ## Check a change
-- `npm ci --ignore-scripts`
+- `pnpm install --frozen-lockfile --ignore-scripts`
 - `node --check scripts/sync-ghl-blog.mjs`
-- `npm test` (`node --test test/*.test.mjs`).
+- `pnpm test` (`node --test test/*.test.mjs`).
 
 ## Ship
 - Push to `main` is the whole release: `.github/workflows/sync.yml` runs the new code at :23 each hour, or on demand via Actions > Run workflow.

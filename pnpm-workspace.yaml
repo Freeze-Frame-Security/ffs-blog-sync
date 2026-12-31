@@ -1,0 +1,4 @@
+# One shared package folder for the whole machine; node_modules holds only links.
+packages:
+  - "."
+enableGlobalVirtualStore: true

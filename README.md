@@ -79,15 +79,15 @@ In **this repo > Settings > Secrets and variables > Actions**:
 ## Run locally
 
 ```bash
-npm ci
+pnpm install --frozen-lockfile
 GHL_PIT=<token> GHL_BLOG_ID=<id> SITE_DIR=../freezeframesolutions-site node scripts/sync-ghl-blog.mjs --dry-run
 ```
 
 ## Tests
 
 ```bash
-npm ci
-npm test   # offline: fetch is stubbed, no token or network needed
+pnpm install --frozen-lockfile
+pnpm test   # offline: fetch is stubbed, no token or network needed
 ```
 
 CI (`.github/workflows/ci.yml`) runs them on every pull request and push to `main`.
