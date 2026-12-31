@@ -1,0 +1,8 @@
+# One shared package folder for the whole machine; node_modules holds only links (FFS2025 pnpm move).
+packages:
+  - "."
+enableGlobalVirtualStore: true
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: true

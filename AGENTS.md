@@ -3,7 +3,7 @@
 Node script run hourly by GitHub Actions. It copies published posts from the FFS GoHighLevel blog into the private `freezeframesolutions-site` repo as Markdown, which then renders at freezeframesolutions.com/blog/. This repo is PUBLIC. Details: `README.md`.
 
 ## Check a change
-- `npm ci --ignore-scripts`
+- `pnpm install --frozen-lockfile --ignore-scripts`
 - `node --check scripts/sync-ghl-blog.mjs`
 - `npm test` (`node --test test/*.test.mjs`).
 
